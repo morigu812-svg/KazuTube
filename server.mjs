@@ -8,6 +8,8 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 const port = Number(process.env.PORT || 8080);
+const publicUrl = process.env.RENDER_EXTERNAL_URL ? new URL(process.env.RENDER_EXTERNAL_URL) : null;
+const localHostPattern = /^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/;
 const workRoot = await mkdtemp(join(tmpdir(), 'kazutube-'));
 const lifetime = 30 * 60_000;
 const jobTimeout = 8 * 60_000;
@@ -225,19 +227,26 @@ const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
-    const host = req.headers.host || '';
-    if (!/^(?:localhost|127\.0\.0\.1)(?::\d{1,5})?$/.test(host)) {
-      return json(res, 403, { message: 'localhostから開いてください。' });
-    }
     const route = (req.url || '').split('?')[0];
-    if (req.method === 'GET' && assets.has(route)) {
+    if ((req.method === 'GET' || req.method === 'HEAD') && route === '/healthz') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      return res.end(req.method === 'GET' ? 'ok' : undefined);
+    }
+
+    const host = (req.headers.host || '').toLowerCase();
+    const origin = publicUrl?.host === host
+      ? publicUrl.origin
+      : localHostPattern.test(host) ? 'http://' + host : null;
+    if (!origin) return json(res, 403, { message: 'KazuTubeの公開URLから開いてください。' });
+
+    if ((req.method === 'GET' || req.method === 'HEAD') && assets.has(route)) {
       const asset = assets.get(route);
-      res.writeHead(200, { 'Content-Type': asset.type });
-      return res.end(asset.bytes);
+      res.writeHead(200, { 'Content-Type': asset.type, 'Content-Length': asset.bytes.length });
+      return res.end(req.method === 'GET' ? asset.bytes : undefined);
     }
     if (req.method === 'POST' && route === '/api/jobs') {
       if (req.headers['sec-fetch-site'] === 'cross-site' ||
-          (req.headers.origin && req.headers.origin !== 'http://' + host)) return json(res, 403, {});
+          (req.headers.origin && req.headers.origin !== origin)) return json(res, 403, {});
       if (req.headers['content-type'] !== 'application/json') return json(res, 415, {});
       const data = await readJobRequest(req);
       const videoId = getVideoId(data?.url);
@@ -295,6 +304,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
-server.listen(port, process.env.HOST || '127.0.0.1', () => {
-  console.log(`KazuTube → http://localhost:${port}`);
+const bindHost = process.env.HOST || (publicUrl ? '0.0.0.0' : '127.0.0.1');
+server.listen(port, bindHost, () => {
+  console.log(`KazuTube listening on ${bindHost}:${port}`);
 });
