@@ -61,8 +61,19 @@ async function api(path, options) {
   } catch {
     throw new Error('サーバーに接続できません。起動状態を確認してください。');
   }
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.message || '処理に失敗しました。');
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error(`変換サーバーの応答を読み取れませんでした（HTTP ${response.status}）。時間をおいて再試行してください。`);
+  }
+  if (!response.ok) {
+    const message = typeof data?.message === 'string' && data.message;
+    throw new Error(message || `処理に失敗しました（HTTP ${response.status}）。`);
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    throw new Error('変換サーバーから予期しない応答が返りました。');
+  }
   return data;
 }
 
@@ -94,6 +105,9 @@ form.addEventListener('submit', async event => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: input.value.trim(), authorized: consent.checked }),
     });
+    if (typeof request.id !== 'string' || !/^[0-9a-f-]{36}$/.test(request.id)) {
+      throw new Error('変換サーバーから動画の処理番号を受け取れませんでした。');
+    }
     const path = '/api/jobs/' + request.id;
     while (true) {
       await new Promise(resolve => setTimeout(resolve, 900));
@@ -104,7 +118,11 @@ form.addEventListener('submit', async event => {
         playVideo(path, job.title);
         break;
       }
-      if (job.state === 'converting') prompt.textContent = 'MP4に変換中…';
+      if (job.state === 'converting') {
+        prompt.textContent = 'MP4に変換中…';
+      } else if (job.state !== 'fetching') {
+        throw new Error('動画の処理状況を確認できませんでした。');
+      }
     }
   } catch (error) {
     prompt.textContent = '変換した動画がここに表示されます';
